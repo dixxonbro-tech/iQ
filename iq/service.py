@@ -17,8 +17,8 @@ MAX_TEXT_LENGTH = 100_000
 MAX_ARTIFACT_BYTES = 2_000_000
 
 
-def _key_hash(key):
-    return hashlib.sha256(key.encode("utf-8")).hexdigest()
+def _key_hash(key, salt):
+    return hashlib.pbkdf2_hmac("sha256", key.encode("utf-8"), salt, 120_000)
 
 
 class IQService:
@@ -31,7 +31,8 @@ class IQService:
                     id TEXT PRIMARY KEY,
                     name TEXT NOT NULL,
                     profile TEXT NOT NULL,
-                    key_hash TEXT NOT NULL UNIQUE
+                    key_salt BLOB NOT NULL,
+                    key_hash BLOB NOT NULL UNIQUE
                 );
                 CREATE TABLE IF NOT EXISTS staff (
                     id INTEGER PRIMARY KEY,
@@ -77,10 +78,11 @@ class IQService:
             raise ValueError("Company profile must be an object")
         company_id = str(uuid.uuid4())
         key = secrets.token_urlsafe(32)
+        salt = secrets.token_bytes(16)
         with self._connect() as db:
             db.execute(
-                "INSERT INTO companies(id, name, profile, key_hash) VALUES (?, ?, ?, ?)",
-                (company_id, name.strip(), json.dumps(profile or {}), _key_hash(key)),
+                "INSERT INTO companies(id, name, profile, key_salt, key_hash) VALUES (?, ?, ?, ?, ?)",
+                (company_id, name.strip(), json.dumps(profile or {}), salt, _key_hash(key, salt)),
             )
         return {"id": company_id, "name": name.strip(), "api_key": key}
 
@@ -89,9 +91,11 @@ class IQService:
             return False
         with self._connect() as db:
             row = db.execute(
-                "SELECT key_hash FROM companies WHERE id = ?", (company_id,)
+                "SELECT key_salt, key_hash FROM companies WHERE id = ?", (company_id,)
             ).fetchone()
-        return row is not None and secrets.compare_digest(row["key_hash"], _key_hash(key))
+        return row is not None and secrets.compare_digest(
+            row["key_hash"], _key_hash(key, row["key_salt"])
+        )
 
     def company(self, company_id):
         with self._connect() as db:
